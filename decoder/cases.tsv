@@ -1,0 +1,6 @@
+summon	给我整100只羊呗	@repeat 100 summon minecraft:sheep ~ ~ ~
+negative	别召唤100只羊	@api
+planning	帮我建造一个村庄	@api
+storm	周围半径100格区域召唤100个闪电	@storm 100 100
+armor	给一套钻石甲	give @s minecraft:diamond_helmet 1|give @s minecraft:diamond_chestplate 1|give @s minecraft:diamond_leggings 1|give @s minecraft:diamond_boots 1
+mob	召唤凋零骷髅	summon minecraft:wither_skeleton ~ ~ ~
