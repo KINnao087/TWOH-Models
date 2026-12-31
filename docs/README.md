@@ -1,66 +1,68 @@
-# TWOH 现实覆写 · 模型架构与训练说明
+# TWOH Reality Overwrite · Architecture and training
 
-[返回安装与试句](../README.md) · [查看 Java 解码器](../decoder/src/com/inza/twoh/command/agent/local/) · [文件校验值](../models/SHA256SUMS)
+**English** · [简体中文](README.zh-CN.md)
 
-适用版本：Minecraft Java 1.16.5 · 训练配方 `word379` · 语义格式 `TWGB`。
+[Installation and offline testing](../README.md) · [Java decoder](../decoder/src/com/inza/twoh/command/agent/local/) · [Checksums](../models/SHA256SUMS)
 
-本仓库可直接进行离线推理。下方训练流程说明原版模型如何构建，需要另备配套的训练工具、语料、教师和检查点；克隆本仓库不会获得这些材料。玩家权重不能当作训练检查点。
+Minecraft: Java Edition 1.16.5 · Training recipe `word379` · Semantic format `TWGB`
 
-## 一条请求如何变成命令
+**You can run inference from this repository.** Reproducing training requires separate tools, corpora, a teacher model, and checkpoints. Cloning this repository does not supply those materials. The player weights are not training checkpoints.
+
+## From a request to a command plan
 
 ```text
-Agent 文本 / 语音转写后的文本
-  → 识别注册词条、数值、玩家与单位，保留它们在原句中的位置
-  → 基础分类、专项分类、语义网络共同提出或复核候选
-  → Java 绑定原值，检查范围、执行意愿与所需参数
-  ├─ 参数完整且支持 → LocalPlan → 服务端权限与世界条件检查 → 执行
-  ├─ 已知限制       → NOTICE，告知玩家，不执行
-  └─ 复杂或不确定   → 转交原请求；未配置上层服务时不能代为完成
+Agent text or a speech transcript
+  → Identify registry entries, numbers, players, and units; keep their positions
+  → Propose and review candidate actions with general and specialized models
+  → Bind the original values in Java; check intent, scope, and required arguments
+  ├─ Supported and complete → LocalPlan → server permission and world checks → execution
+  ├─ Known limit            → NOTICE → explain the limit without executing
+  └─ Complex or uncertain   → forward the original request to the configured Agent
 ```
 
-这是职责示意，不代表每个请求都会执行所有网络。运行时入口是 `MiniAgentCommand.register` 和 `LocalInterpreter.plan`。Java 侧的 `ModelFiles` 选择目录，`IntentModel`、`SemanticModel` 和 `ExpansionModel` 读取权重。服务器仍负责最终权限、实际注册表和数值边界。
+This describes responsibilities, not a fixed sequence of networks for every request. The mod registers the command through `MiniAgentCommand.register`. The decoder enters through `LocalInterpreter.plan`. Java uses `ModelFiles` to select the directory and `IntentModel`, `SemanticModel`, and `ExpansionModel` to read the weights. The server has the final say on permissions, registry entries, and numerical limits. A deferred request cannot be fulfilled by an unconfigured service.
 
-| 推理文件 | 架构及职责 | 原版训练配方的处理 |
+| File | Architecture and purpose | Treatment in the original recipe |
 |---|---|---|
-| `rewrite-v1.bin` | 字符 n-gram + 线性分类器，判断基础动作、参数角色与句子片段 | 沿用兼容文件 |
-| `expansion-v1.bin` | 哈希字符 1–3 元组 → 1,536 维 → 16 单元 ReLU → 放弃／整套护甲／召唤 | 沿用兼容文件 |
-| `semantic-v2.bin` | 旧语义前缀 + 多路双向 GRU、候选审核、语境选择与 Transformer 整句复核 | 按配方重训新增网络，导出 TWGB |
+| `rewrite-v1.bin` | Character n-grams and linear classifiers identify basic actions, argument roles, and clause boundaries. | Reuse the compatible file. |
+| `expansion-v1.bin` | Hashed character 1–3-grams → 1,536 features → 16 ReLU units → abstain, give armor, or summon. | Reuse the compatible file. |
+| `semantic-v2.bin` | A legacy semantic prefix, bidirectional GRUs, candidate review, context selection, and full-sentence Transformers. | Retrain the added networks and export as TWGB. |
 
-### 语义网络怎样分工
+### How the semantic branches work together
 
-| 分支 | 输入和任务 | 主要防止的错误 |
+| Branch | Task | Example error it targets |
 |---|---|---|
-| `typed` | 双向 GRU 读类型化文本，预测动作、可执行性和四个参数位置 | 混淆目标、数量、接收人、辅助参数 |
-| `literal` | 另一条双向 GRU 保留更多字面语境，独立判断意图 | 只看见实体名就召唤 |
-| `critic` | 对比候选与替换动作、交换参数的反例 | 动作猜对但数量给错人 |
-| `outer` | 隐去内部命令，判断前后文是否在要求立即执行 | 把转述、否定或假设当作指令 |
-| `mode` | 遮住物品和实体类别，用上下文区分给物品、召唤、位置和时间等 | 把“给我”一律解释为发物品 |
-| `scope` | 检查补充说明、限制条件和多个数量的关系 | 把“已有17个，补到40个”当成“再给40个” |
+| `typed` | A bidirectional GRU reads typed tokens and predicts the action, whether to act, and four argument positions. | Confusing the target, quantity, recipient, and secondary argument. |
+| `literal` | A second bidirectional GRU retains more of the original wording and independently assesses intent. | Summoning an entity just because the player mentioned it. |
+| `critic` | Compare a candidate with alternatives that change the action or swap arguments. | Picking the right action but giving the quantity to the wrong player. |
+| `outer` | Hide the inner command and inspect the surrounding text for a request to act now. | Acting on a quotation, a negation, or a hypothetical. |
+| `mode` | Mask item and entity categories to distinguish giving, spawning, location, and time from context. | Treating every occurrence of “给我” (“for me”) as an item request. |
+| `scope` | Check qualifications, constraints, and the relationship between quantities. | Reading “I have 17, bring me up to 40” as “give me 40 more.” |
 
-三个语境网络从核心网络迁移；三个小型选择器根据每个候选的 104 个数值特征复核，不读取原始物品名。整句复核包含相对和绝对位置两路 Transformer，以及执行意愿、原话分类和作用范围判断。它们不生成任意命令字符串。
+Three context networks build on the core networks. Three small selectors review 104 numerical features per candidate without seeing raw item names. Two Transformers use relative and absolute positions to review the whole sentence. Other heads check whether to act, how to interpret the original wording, and which targets the request covers. None of these networks generates arbitrary command strings.
 
-绝对位置分支用到了基于 `BAAI/bge-small-zh-v1.5` 的四层教师和软目标。训练从配套训练包内的材料开始，不从头训练 BGE，游戏也不加载教师。分发衍生权重时保留 `data/review/NOTICE-BGE.txt` 对应的来源及许可说明。
+The absolute-position branch uses soft targets and a four-layer teacher derived from `BAAI/bge-small-zh-v1.5`. The recipe starts with the materials in the separate training kit. It does not pretrain BGE from scratch, and the game does not load the teacher. Retain the [BGE notice](../NOTICE-BGE.txt) from `data/review/NOTICE-BGE.txt` when redistributing derived weights.
 
-## 训练前准备
+## Prerequisites
 
-| 目标 | 环境与材料 |
+| Goal | Requirements |
 |---|---|
-| 检查本仓库的模型 | Python 3.10+、JDK 8，运行 `python run.py test` |
-| 重新量化导出 | 配套训练包、浮点检查点、兼容模型、Python、NumPy 和 PyTorch；CPU 即可 |
-| 训练语义网络 | 另需可用的 NVIDIA CUDA 环境、标注视图、初始化检查点、软目标与校准特征 |
-| 重建训练集 | 原始请求、带位置的参数标注、命令参考实现、1.16.5 注册表和命令解析器 |
+| Check the bundled model | Python 3.10+, JDK 8, and `python run.py test` |
+| Quantize and export again | Training kit, floating-point checkpoints, compatible models, Python, NumPy, and PyTorch. CPU is sufficient. |
+| Train the semantic networks | Also an NVIDIA CUDA environment, annotated views, initialization checkpoints, soft targets, and calibration features. |
+| Rebuild the dataset | Original requests, labeled argument positions, reference commands, and the Minecraft 1.16.5 registries and command parser. |
 
-原配方环境为 PyTorch 2.5.1、CUDA 12.1。CPU 重打包已在 Python 3.10.20、NumPy 2.0.1、PyTorch 2.5.1 上核对。训练需要的显存取决于模型和批量大小，不能由推理 ZIP 的大小推算。
+The original recipe used PyTorch 2.5.1 and CUDA 12.1. CPU repacking was verified with Python 3.10.20, NumPy 2.0.1, and PyTorch 2.5.1. Training memory depends on the network and batch size, not the compressed download size.
 
-## 数据标注与选轮
+## Annotation and checkpoint selection
 
-`data/typed/train.tsv` 和 `data/literal/train.tsv` 是 UTF-8、无表头、制表符分隔文件。每行七列：**规范化输入、动作、物品或实体位置、主数量位置、接收人位置、辅助参数位置、样本权重**。位置从 1 开始，0 表示缺省，−1 表示不监督。不同视图的指针监督可以不同。
+In the training kit, `data/typed/train.tsv` and `data/literal/train.tsv` are headerless UTF-8 files. Each row has seven tab-separated fields: **normalized input, action, item or entity position, primary quantity position, recipient position, secondary argument position, and sample weight**. Positions start at 1. A zero marks a missing value; −1 disables supervision for that position. Different views can supervise different pointers.
 
-例如，语句“给我一个二级速度，时长十五秒”中，效果是“速度”，持续时间是“十五秒”，辅助参数是“二级”。模型预测它们在规范化序列中的位置，Java 再取回真实值。两种数字不能因为出现顺序改变就交换语义。
+For example, in “给我一个二级速度，时长十五秒” (“Give me Speed II for 15 seconds”), the effect is Speed, the duration is 15 seconds, and the secondary argument is level II. The model predicts their positions in the normalized sequence. Java retrieves the original values. Reordering the two numbers must not swap their roles.
 
-`recipe.json → heads` 记录了发布配方。以下是原版各阶段的训练记录数与选轮结果，**不是要求新模型固定选择的轮次**。
+The `heads` section of `recipe.json` records the following results. **These are the original selections, not fixed stopping points for future runs.**
 
-| 核心分支 | 训练记录数 | 训练轮数 | 发布版采用轮次 |
+| Core branch | Training records | Epochs trained | Selected epoch |
 |---|---:|---:|---:|
 | typed | 3,255,467 | 42 | 39 |
 | literal | 3,999,579 | 42 | 35 |
@@ -69,43 +71,46 @@ Agent 文本 / 语音转写后的文本
 | mode | 947,938 | 35 | 31 |
 | scope | 313,001 | 32 | 30 |
 
-同一原句可以产生多个视图和多个反例，因此不能把上表相加当成独立原句数。训练先拟合核心网络，随后用新核心初始化语境网络，再训练选择器及整句复核模块，最后量化并导出。检查各分支的 `metrics.json` 和总回执；开发集用于选轮，不是盲测成绩。
+One request can produce several views and counterexamples. Adding these counts would overstate the number of distinct requests. Training fits the core networks first, initializes the context networks from them, then trains the selectors and full-sentence reviewers before quantization and export. Inspect each branch’s `metrics.json` and the final receipt. The development split selects checkpoints; it is not a blind test.
 
-## 原配方训练流程
+## Running the original recipe
 
-如果已有配套的 `TWOH-training-word379.zip`，先核对来源及 SHA-256：
-`3cad3057cbae8abe6b0ae31df3847c7c7a5ec5ac44a1c7ea0a07a2a51b846368`。只加载可信的检查点。解压后在包含 `agentkit.py` 的 **TWOH-training 目录**中按需运行，而不是在本仓库根目录运行。不要用 `python -O`。
+If you already have the separate `TWOH-training-word379.zip`, verify its source and SHA-256 before loading any checkpoints:
 
-| 命令 | 用途 |
+`3cad3057cbae8abe6b0ae31df3847c7c7a5ec5ac44a1c7ea0a07a2a51b846368`
+
+Extract the kit and run the commands below from **the TWOH-training directory containing `agentkit.py`**, not this repository’s root. Do not use `python -O`: the checks rely on assertions.
+
+| Command | Purpose |
 |---|---|
-| `python -B -X utf8 agentkit.py verify` | 检查输入指纹、分区交集、标签统计和来源 |
-| `python -B -X utf8 agentkit.py repack` | 从发布检查点导出三份推理文件，核对回执中 `exact=true` |
-| `python -B -X utf8 agentkit.py smoke` | 用 GPU 在小样本上运行两轮；不可部署此结果 |
-| `python -B -X utf8 agentkit.py train` | 用 GPU 按配方重训核心、语境与整句复核模块 |
+| `python -B -X utf8 agentkit.py verify` | Check fingerprints, split overlap, label statistics, and provenance. |
+| `python -B -X utf8 agentkit.py repack` | Export the three inference files from release checkpoints and check for `exact=true` in the receipt. |
+| `python -B -X utf8 agentkit.py smoke` | Run two epochs on a small GPU sample. Do not deploy the result. |
+| `python -B -X utf8 agentkit.py train` | Retrain the core, context, and full-sentence review modules on the GPU. |
 
-每次非 `verify` 操作都生成独立的 `runs/<动作>-<时间>-<进程号>/`。只取该次目录中的 **`models/`** 和 `receipt.json`，不要用中间目录 `base/`。重新训练后的 `exact` 可以是 `null`，不表示失败；要用独立数据验收。若只追求与发布版逐字节相同，应使用 `repack`。
+Every action except `verify` creates a separate `runs/<action>-<time>-<pid>/` directory. Take **`models/`** and `receipt.json` from that run, not the intermediate `base/` directory. After retraining, `exact` may be `null`; evaluate the new model on independent data. Use `repack` if you need byte-for-byte reproduction of the release.
 
-## 自定义语料与新语言
+## Custom data and new languages
 
-这属于开发新配方，而非执行原版 `train`。至少需要：
+Changing the data or language requires a new recipe, not just another run of `train`.
 
-1. **标注原句和完整目标。** 覆盖同义说法、数字单位、玩家名、同名物品、否定、改口、转述和复杂请求。对照“补到40”和“再给40”，不要只标“发物品”。把不应执行的例子也放入训练集。
-2. **先分组再扩写。** 按作者、题族和移除数字及实体后的句式分组；同组不跨集合。留一份独立测试集，不用于挑轮次、调阈值或修数据。用 1.16.5 的注册表和命令解析器检查本地目标，再人工核对是否符合原话。
-3. **同步重建派生数据。** 保持训练端与 Java 的字符规范化和槽位一致。重建涉及的 `typed`、`literal`、反事实候选、语境、整句视图及相应软目标。若上游模型或 Java 读取逻辑有变化，需要重新提取 `data/selector` 的 104 维特征并独立校准。旧缓存不能证明新模型有效。
-4. **生成新清单。** 在独立配方中更新分区的 `manifest.json`、分布、初始化依赖和输入指纹，保留独立验证。新发布哈希应来自已验收的新结果，不要沿用原版 `recipe.json → final`。
-5. **同步改动运行时。** 新语言可能还要调整分词、数字与量词、别名和语气识别。新动作若没有对应的 Java 计划、解码和权限处理，单换权重无法新增执行能力。模型结构或标签编号变化时要同步版本化导出器与读取器。
+1. **Label the full request and expected outcome.** Include paraphrases, units, player names, ambiguous names, negation, corrections, quotations, and complex tasks. Distinguish “bring the total to 40” from “give me 40 more.” Include requests that must not run.
+2. **Split before augmentation.** Group examples by author, prompt family, and sentence pattern after masking numbers and entities. Keep groups together. Reserve a test set that never influences checkpoint selection, thresholds, or data corrections. Validate local targets against the 1.16.5 registries and command parser, then check their meaning manually.
+3. **Rebuild derived inputs.** Match Java normalization and slot boundaries. Regenerate affected `typed`, `literal`, counterfactual, context, and full-sentence views and soft targets. If upstream models or Java decoding change, extract the 104 features in `data/selector` again and recalibrate independently. Old caches cannot validate a new model.
+4. **Create new manifests.** Update split-specific `manifest.json` files, distributions, initialization dependencies, and input hashes. Keep independent checks. Compute release hashes from the accepted output instead of copying `recipe.json → final` from the original.
+5. **Keep the runtime compatible.** New languages may need changes to tokenization, numbers, classifiers, aliases, and intent cues. New actions need corresponding Java plans, decoders, and permission checks. Version the exporter and reader together when changing model structure or label IDs.
 
-## 验收
+## Evaluation and compatibility
 
-将配套的三份候选权重放到独立目录，在本仓库根目录运行 `python run.py test --models path/to/models`，查看 `work/predictions.tsv` 的原文、目标和实际计划。这里的 `@api` 表示本地放弃处理，`@repeat` 与 `@storm` 表示批量计划；它们都不是可以直接发送给游戏的聊天指令。
+Place the three candidate files in a separate directory. From this repository’s root, run `python run.py test --models path/to/models`. Inspect the request, expected plan, and predicted plan in `work/predictions.tsv`. In the test format, `@api` means local abstention, while `@repeat` and `@storm` describe batches. They are not Minecraft chat commands.
 
-正式发布前，把旧版和候选放在独立目录，用同一批未参与训练的样本对照：分别统计完整命中、转交、明确限制、错误动作、目标或数量错误。重点复查新增误执行和原本做对却退化的案例。最后在隔离的单人世界和多 Mod 环境验证权限、实际注册词条、落点、上限与任务取消。计时区分冷启动、热推理和世界执行。
+Compare the old model and candidate on the same unseen requests. Count exact matches, deferrals, explicit limits, wrong actions, and target or quantity errors separately. Investigate new unintended actions and regressions. Then test permissions, registry entries, spawn locations, limits, and cancellation in isolated single-player and multi-mod worlds. Measure cold start, warm inference, and world execution separately.
 
-语义文件名仍是 `semantic-v2.bin`，但当前文件头为 `TWGB`，包含解压长度和 CRC32，随后是 zlib 数据。Java 读取器允许的**解压后**总长度上限为 17 MiB。改文件名无法兼容旧读取器，普通 PyTorch、ONNX 或 GGUF 文件也不能直接替代。
+The filename is still `semantic-v2.bin`. Its `TWGB` header contains the uncompressed length and CRC32, followed by zlib data. The Java reader limits the **uncompressed** payload to 17 MiB. Renaming a file does not make an older reader compatible. Raw PyTorch, ONNX, and GGUF files are not drop-in replacements.
 
-### word379 发布版校验值
+### word379 release checksums
 
-| 文件 | 字节数 | SHA-256 |
+| File | Bytes | SHA-256 |
 |---|---:|---|
 | `rewrite-v1.bin` | 359,031 | `0b11ebf5e8c14ac4b7ff7cf19287920bdb7e83917d63525146817cf52ec2c533` |
 | `semantic-v2.bin` | 16,256,382 | `25619880d54cb8daf10fdff9c25e6e7ade1f6247c02803399ba58812ee9479d1` |
